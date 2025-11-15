@@ -1,0 +1,157 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15
+    container_name: cloud_platform_db
+    environment:
+      POSTGRES_DB: cloudplatform
+      POSTGRES_USER: cloudplatform
+      POSTGRES_PASSWORD: dev_password_change_in_production
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - platform_network
+
+  # TimescaleDB (for metrics)
+  timescaledb:
+    image: timescale/timescaledb:latest-pg15
+    container_name: cloud_platform_timescaledb
+    environment:
+      POSTGRES_DB: metrics
+      POSTGRES_USER: metrics
+      POSTGRES_PASSWORD: dev_password_change_in_production
+    ports:
+      - "5433:5432"
+    volumes:
+      - timescale_data:/var/lib/postgresql/data
+    networks:
+      - platform_network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: cloud_platform_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - platform_network
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: cloud_platform_api
+    environment:
+      DATABASE_URL: postgresql://cloudplatform:dev_password_change_in_production@postgres:5432/cloudplatform
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: dev_secret_change_in_production
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - ./api-gateway:/app
+    networks:
+      - platform_network
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Control Plane
+  control-plane:
+    build:
+      context: ./control-plane
+      dockerfile: Dockerfile
+    container_name: cloud_platform_control_plane
+    environment:
+      DATABASE_URL: postgresql://cloudplatform:dev_password_change_in_production@postgres:5432/cloudplatform
+      METRICS_DB_URL: postgresql://metrics:dev_password_change_in_production@timescaledb:5432/metrics
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      - postgres
+      - timescaledb
+      - redis
+    volumes:
+      - ./control-plane:/app
+    networks:
+      - platform_network
+
+  # Prometheus (Monitoring)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: cloud_platform_prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    networks:
+      - platform_network
+
+  # Grafana (Dashboards)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: cloud_platform_grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: grafana-clock-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infrastructure/monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+    depends_on:
+      - prometheus
+    networks:
+      - platform_network
+
+  # Kafka (Message Queue) - Optional for MVP
+  # kafka:
+  #   image: confluentinc/cp-kafka:latest
+  #   container_name: cloud_platform_kafka
+  #   ports:
+  #     - "9092:9092"
+  #   environment:
+  #     KAFKA_BROKER_ID: 1
+  #     KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+  #     KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+  #     KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+  #   depends_on:
+  #     - zookeeper
+  #   networks:
+  #     - platform_network
+
+  # Frontend (Optional for development)
+  # frontend:
+  #   build:
+  #     context: ./frontend/web-app
+  #     dockerfile: Dockerfile
+  #   container_name: cloud_platform_frontend
+  #   ports:
+  #     - "3001:3000"
+  #   volumes:
+  #     - ./frontend/web-app:/app
+  #   networks:
+  #     - platform_network
+  #   command: npm run dev
+
+volumes:
+  postgres_data:
+  timescale_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  platform_network:
+    driver: bridge
